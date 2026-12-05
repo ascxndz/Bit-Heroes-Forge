@@ -284,10 +284,15 @@ footer a, .link { color: var(--ancient); }
 .mico:empty { display: none; }
 td.mat { white-space: nowrap; }
 th.ck, td.ck { width: 34px; padding-right: 0; } td.ck input, .tothead input { width: 18px; height: 18px; accent-color: var(--ancient); cursor: pointer; }
-tr.done td:not(.ck), .tot.done .mat, .tot.done .n { text-decoration: line-through; opacity: .55; }
+tr.done td:not(.hv), .tot.done .mat, .tot.done .n { text-decoration: line-through; opacity: .55; }
+.have { width: 84px; box-sizing: border-box; text-align: right; font: 500 15px var(--mono); padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); }
+th.hv, td.hv { width: 96px; padding-right: 0; } .tothead .have { width: 100%; height: auto; } .tothead .mat { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.short { font-size: 12px; color: #b3261e; } .tot.done .short { color: var(--ancient); }
+.invbar { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; font-size: 14px; margin: 12px 0; }
+.invbar label { display: flex; gap: 8px; align-items: center; color: var(--muted); } #invBox { flex-basis: 100%; } #invBox textarea { width: 100%; box-sizing: border-box; font: 12px var(--mono); }
 .ckhead { display: flex; gap: 12px; align-items: center; font-size: 14px; } .ckcount { font-weight: 700; color: var(--ancient); }
 .tot { cursor: pointer; } .tot.done { border-color: var(--ancient); background: var(--ancient-soft); }
-.tothead { display: flex; align-items: center; gap: 6px; min-width: 0; } .tothead .mico { margin-right: 0; }
+.tothead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; } .tothead .mico { margin-right: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .rackico, .verico { width: 40px; height: 40px; display: grid; place-items: center; background: #141826; border: 2px solid var(--r-ancient); border-radius: 4px; }
 .rackico img, .verico img, .gallery img { image-rendering: pixelated; }
@@ -870,56 +875,90 @@ function shareLink() {
 const matIcon = name => { const f = D.matIcons[String(name).toLowerCase()] || (/^harvester/i.test(name) && "Mainhand_Harvester.png");
   return `<span class="mico">${f && D.icons[f] ? `<img src="${D.icons[f]}" alt="">` : ""}</span>`; };
 
-// Ticked materials per item: "familyId|section|material". Saved to the player's private account data when the
-// platform lets them write it (owner, invited Contributors), otherwise in this browser.
-let checks = store.get("forge.checks") || {}, checkStore = "browser", checkRef = null, saveTimer = null;
-const ckey = (f, sec, name) => `${f.id}|${sec}|${name}`;
-function toggleCheck(key, on) {
-  if (on) checks[key] = true; else delete checks[key];
-  store.set("forge.checks", checks);
+// Owned counts, one set per profile: {profile: {material name (lowercase): count}}. Counts are by material name, so every
+// item shares one inventory. Saved to the player's private account data when the platform lets them write it, else in this browser.
+let prof = store.get("forge.profiles") || { Main: {} }, profName = store.get("forge.profile"), checkStore = "browser", checkRef = null, saveTimer = null;
+if (!prof[profName]) profName = Object.keys(prof)[0];
+const inv = () => prof[profName];
+const num = s => parseInt(String(s).replace(/\D/g, "")) || 0;
+const have = name => inv()[String(name).toLowerCase()] || 0;
+function saveInv() {
+  store.set("forge.profiles", prof); store.set("forge.profile", profName);
   clearTimeout(saveTimer);
-  if (checkRef) saveTimer = setTimeout(() => checkRef.set({ checks }).catch(e => {
+  if (checkRef) saveTimer = setTimeout(() => checkRef.set({ profiles: prof }).catch(e => {
     if (e?.code !== "unavailable") { checkRef = null; checkStore = "browser"; render(); }  // can't write here: stay local
   }), 400);
 }
+function setHave(name, n) { const k = String(name).toLowerCase(); if (n > 0) inv()[k] = n; else delete inv()[k]; saveInv(); }
 (async () => {
   try {
     const [db, user] = await Promise.all([window.claude?.use?.("db"), window.claude?.use?.("user")]);
     const id = user && await user.id();
     if (!db || !id) return;
     const ref = db.doc(`data/users/${id}/checklist`), snap = await ref.get();
-    checks = { ...checks, ...(snap.exists ? snap.data().checks || {} : {}) };
+    prof = { ...prof, ...(snap.exists ? snap.data().profiles || {} : {}) };
+    if (!prof[profName]) profName = Object.keys(prof)[0];
     checkRef = ref; checkStore = "account"; render();
   } catch { /* no account storage in this view: the browser copy keeps working */ }
 })();
 
-function checkHead(keys) {
-  const done = keys.filter(k => checks[k]).length;
-  return `<div class="ckhead"><span class="ckcount">${done}/${keys.length} collected</span>
-    ${done ? `<button type="button" class="link" data-uncheck="${esc(keys.join("~~"))}">Clear ticks</button>` : ""}</div>`;
+const haveInput = (name, need) => `<input class="have" data-have="${esc(name)}" data-need="${need}" inputmode="numeric" autocomplete="off" value="${have(name) || ""}" placeholder="0" aria-label="You have: ${esc(name)}">`;
+// items: [[name, needed]]
+const headInner = items => `<span class="ckcount">${items.filter(([n, q]) => q && have(n) >= q).length}/${items.length} ready</span>
+    ${items.some(([n]) => have(n)) ? `<button type="button" class="link" data-uncheck="${esc(items.map(i => i[0]).join("~~"))}">Clear counts</button>` : ""}`;
+const checkHead = items => `<div class="ckhead" data-items="${esc(JSON.stringify(items))}">${headInner(items)}</div>`;
+
+// Typing must not rebuild the page (that drops the cursor), so update only the numbers that depend on the counts.
+let farmTotals = [];
+function refreshInv() {
+  app.querySelectorAll("[data-have]").forEach(el => {
+    const need = +el.dataset.need, left = Math.max(0, need - have(el.dataset.have)), row = el.closest("tr, .tot");
+    row.classList.toggle("done", need > 0 && !left);
+    row.querySelector(".short").textContent = left ? `need ${fmt(left)} more` : "";
+  });
+  app.querySelectorAll(".ckhead").forEach(h => { h.innerHTML = headInner(JSON.parse(h.dataset.items)); });
+  const farm = document.getElementById("farm"); if (farm) farm.innerHTML = farmList(farmTotals);
 }
 
-function recipeRows(recipe, tier, f, sec) {
+const invBar = () => `<div class="invbar"><label>Inventory <select id="prof">${Object.keys(prof).map(n => `<option${n === profName ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+  <button type="button" class="link" data-prof="new">New</button>
+  ${Object.keys(prof).length > 1 ? `<button type="button" class="link" data-prof="del">Delete</button>` : ""}
+  <button type="button" class="link" data-prof="export">Export</button> <button type="button" class="link" data-prof="import">Import</button>
+  <div id="invBox" hidden></div></div>`;
+
+// What's still missing, grouped by where to get it.
+function farmList(totals) {
+  const g = new Map();
+  for (const t of totals) {
+    const left = t.amount - have(t.name);
+    if (left > 0) { const k = t.where || "Anywhere"; if (!g.has(k)) g.set(k, []); g.get(k).push(`${fmt(left)} ${t.name}`); }
+  }
+  return g.size ? `<h3>Still to get</h3><div class="scroll"><table><thead><tr><th>Where</th><th>Missing</th></tr></thead><tbody>
+    ${[...g].map(([w, l]) => `<tr><td class="where">${esc(w)}</td><td>${esc(l.join(", "))}</td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="where">You have everything for this plan.</p>`;
+}
+
+function recipeRows(recipe, tier) {
   return recipe.map(r => {
-    const where = r.source || whereIs(r.name, tier), key = ckey(f, sec, r.name), on = !!checks[key];
+    const where = r.source || whereIs(r.name, tier), need = num(r.amount), left = Math.max(0, need - have(r.name));
     const rar = r.name === "Gold" ? "" : /^Reward from completing|Trade|Clear /i.test(where) || r.amount === "1" && !/Mythic/.test(where) ? "r-ancient" : "r-mythic";
-    return `<tr class="${on ? "done" : ""}"><td class="ck"><input type="checkbox" data-check="${esc(key)}"${on ? " checked" : ""} aria-label="Collected ${esc(r.name)}"></td>
-      <td class="mat ${rar}">${matIcon(r.name)}${esc(r.name)}</td><td class="num">${esc(r.amount)}</td><td class="where">${esc(where)}</td></tr>`;
+    return `<tr class="${need && !left ? "done" : ""}"><td class="hv">${haveInput(r.name, need)}</td>
+      <td class="mat ${rar}">${matIcon(r.name)}${esc(r.name)}</td><td class="num">${esc(r.amount)}<div class="short">${left ? `need ${fmt(left)} more` : ""}</div></td><td class="where">${esc(where)}</td></tr>`;
   }).join("");
 }
-const recipeTable = (recipe, tier, f, sec) => `${checkHead(recipe.map(r => ckey(f, sec, r.name)))}
-  <div class="scroll"><table><thead><tr><th class="ck"><span class="sr">Got it</span></th><th>Material</th><th style="text-align:right">Amount</th><th>Where to get it</th></tr></thead>
-  <tbody>${recipeRows(recipe, tier, f, sec)}</tbody></table></div>`;
+const recipeTable = (recipe, tier) => `${checkHead(recipe.map(r => [r.name, num(r.amount)]))}
+  <div class="scroll"><table><thead><tr><th class="hv">Have</th><th>Material</th><th style="text-align:right">Amount</th><th>Where to get it</th></tr></thead>
+  <tbody>${recipeRows(recipe, tier)}</tbody></table></div>`;
 
-const saveNote = () => `<p class="where">Ticks are saved ${checkStore === "account" ? "to your account, so they follow you to other devices" : "in this browser only"}.</p>`;
+const saveNote = () => `<p class="where">Your counts are saved ${checkStore === "account" ? "to your account, so they follow you to other devices" : "in this browser only"}.</p>`;
 
 function craftSheet(f) {
   let h = `<div class="sheet"><h3>Initial craft</h3>
     <p>Clear <b>${esc(f.dungeon)}</b> to earn the Ancient material, then craft at the Smithy. The item starts at <b>T${f.tier} +0</b>${f.versions.length > 1 ? " in the version you pick" : ""}.</p>
-    ${recipeTable(f.recipe, f.tier, f, "craft")}`;
-  if (f.subRecipe) h += `<h3>${esc(f.subRecipe.name)} (trade)</h3><p>Trade these T9 Mythic materials for the ${esc(f.subRecipe.name)}:</p>${recipeTable(f.subRecipe.recipe, 9, f, "trade")}`;
+    ${recipeTable(f.recipe, f.tier)}`;
+  if (f.subRecipe) h += `<h3>${esc(f.subRecipe.name)} (trade)</h3><p>Trade these T9 Mythic materials for the ${esc(f.subRecipe.name)}:</p>${recipeTable(f.subRecipe.recipe, 9)}`;
   if (f.id === "harvester") h += `<h3>Supercharged Harvester (T21)</h3>
-    <p>${esc(D.supercharged.bonus)}. Reforge a fully uptiered T21 Harvester into it:</p>${recipeTable(D.supercharged.recipe, 21, f, "super")}
+    <p>${esc(D.supercharged.bonus)}. Reforge a fully uptiered T21 Harvester into it:</p>${recipeTable(D.supercharged.recipe, 21)}
     ${D.supercharged.notes.map(t => `<div class="note">${esc(t)}</div>`).join("")}`;
   if (f.tier < 12) h += `<p class="where">From T12, Ancient gear also gives +5% damage and +5% damage reduction.</p>`;
   return h + `<p class="where">Ancient gear cannot be melted.</p>${saveNote()}</div>`;
@@ -932,6 +971,7 @@ function levelSheet(f) {
   const p = plan(s.t0, s.l0, s.T, s.L, s.leg);
   const order = { "": 0, legend: 1, mythic: 2 };
   p.totals.sort((a, b) => order[a.rarity] - order[b.rarity]);
+  farmTotals = p.totals;
   return `<div class="sheet" id="levelSheet">
     <h3>Level &amp; uptier planner</h3>
     <p>An Ancient must reach <b>+4</b> before it can be uptiered. Uptiering moves it to the next tier at <b>+0</b>.</p>
@@ -942,11 +982,12 @@ function levelSheet(f) {
     </div>
     ${p.steps.length ? `
     <h3>Total materials</h3>
-    ${checkHead(p.totals.map(t => ckey(f, "plan", t.name)))}
-    <div class="totals">${p.totals.map(t => { const key = ckey(f, "plan", t.name), on = !!checks[key];
-      return `<label class="tot ${on ? "done" : ""}"><span class="tothead"><input type="checkbox" data-check="${esc(key)}"${on ? " checked" : ""}>
-        ${matIcon(t.name)}<span class="mat ${t.rarity ? "r-" + t.rarity : ""}">${esc(t.name)}</span></span>
-      <span class="n">${fmt(t.amount)}</span>${t.where ? `<span class="w">${esc(t.where)}</span>` : ""}</label>`; }).join("")}</div>
+    ${checkHead(p.totals.map(t => [t.name, t.amount]))}
+    <div class="totals">${p.totals.map(t => { const left = Math.max(0, t.amount - have(t.name));
+      return `<div class="tot ${left ? "" : "done"}"><span class="tothead">${matIcon(t.name)}<span class="mat ${t.rarity ? "r-" + t.rarity : ""}">${esc(t.name)}</span>
+        ${haveInput(t.name, t.amount)}</span>
+      <span class="n">${fmt(t.amount)}</span><span class="short">${left ? `need ${fmt(left)} more` : ""}</span>${t.where ? `<span class="w">${esc(t.where)}</span>` : ""}</div>`; }).join("")}</div>
+    <div id="farm">${farmList(p.totals)}</div>
     ${saveNote()}
     <h3>Step by step</h3>
     <ol class="steps">${p.steps.map(x => `<li class="${x.kind === "uptier" ? "up" : ""}">${esc(x.text)}</li>`).join("")}</ol>`
@@ -1008,6 +1049,7 @@ function forgeView() {
         <div class="meta"><span class="pill anc">Ancient</span><span class="pill">Starts T${f.tier}</span><span class="pill">${esc(f.type)}</span><span class="pill">${esc(f.dungeon)}</span></div>
         <div class="bonus">${new Set(bon).size === 1 ? `<div>${esc(bon[0])}</div>` : Object.entries(f.bonuses).map(([k, v]) => `<div><b>${esc(k)}:</b> ${esc(v)}</div>`).join("")}</div>
       </section>
+      ${invBar()}
       <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${l}</button>`).join("")}</div>
       ${{ craft: craftSheet, level: levelSheet, reforge: reforgeSheet, tiers: tiersSheet }[tab](f)}
     </main>
@@ -1080,7 +1122,29 @@ app.addEventListener("click", e => {
   if (rack) { current = fams.find(f => f.id === rack.dataset.id); render();
     if (matchMedia("(max-width: 760px)").matches) app.querySelector(".forge").scrollIntoView({ behavior: "smooth" }); return; }
   const clr = t.closest("[data-uncheck]");
-  if (clr) { const keys = clr.dataset.uncheck.split("~~"); keys.forEach((k, i) => i < keys.length - 1 ? delete checks[k] : toggleCheck(k, false)); render(); return; }
+  if (clr) { clr.dataset.uncheck.split("~~").forEach(k => delete inv()[k.toLowerCase()]); saveInv(); render(); return; }
+  const pf = t.closest("[data-prof]");
+  if (pf) {
+    const a = pf.dataset.prof, box = document.getElementById("invBox");
+    if (a === "new") { const n = (prompt("Name for the new inventory (e.g. an alt character)") || "").trim(); if (n && !prof[n]) { prof[n] = {}; profName = n; saveInv(); render(); } }
+    else if (a === "del") { if (confirm(`Delete the inventory "${profName}"?`)) { delete prof[profName]; profName = Object.keys(prof)[0]; saveInv(); render(); } }
+    else if (a === "export") {
+      box.hidden = false; box.innerHTML = `<textarea id="invText" rows="4" readonly aria-label="Inventory export"></textarea>`;
+      const ta = document.getElementById("invText"); ta.value = JSON.stringify(inv()); ta.select();
+      navigator.clipboard?.writeText(ta.value).catch(() => {});
+    } else if (a === "import") {
+      box.hidden = false; box.innerHTML = `<textarea id="invText" rows="4" placeholder="Paste an exported inventory here" aria-label="Inventory to import"></textarea>
+        <button type="button" data-prof="apply">Import</button> <span class="short" id="invMsg"></span>`;
+    } else if (a === "apply") {
+      try {
+        const o = JSON.parse(document.getElementById("invText").value);
+        if (!o || typeof o !== "object" || Array.isArray(o)) throw 0;
+        Object.entries(o).forEach(([k, v]) => { if (num(v) > 0) inv()[k.toLowerCase()] = num(v); });
+        saveInv(); render();
+      } catch { document.getElementById("invMsg").textContent = "That isn't a valid export."; }
+    }
+    return;
+  }
   const tb = t.closest("button[data-tab]");
   if (tb) { tab = tb.dataset.tab; render(); }
 });
@@ -1101,9 +1165,16 @@ document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
   if (infoOpen) { infoOpen = false; render(); } else if (tipId) showTip(null);
 });
-app.addEventListener("input", e => { if (e.target.id === "q") { pick.q = e.target.value; render(); } });
+app.addEventListener("input", e => {
+  if (e.target.id === "q") { pick.q = e.target.value; render(); return; }
+  const h = e.target.dataset.have; if (h === undefined) return;
+  if (/\D/.test(e.target.value)) e.target.value = e.target.value.replace(/\D/g, "");
+  setHave(h, num(e.target.value));
+  app.querySelectorAll("[data-have]").forEach(el => { if (el !== e.target && el.dataset.have === h) el.value = have(h) || ""; });
+  refreshInv();
+});
 app.addEventListener("change", e => {
-  if (e.target.dataset.check) { toggleCheck(e.target.dataset.check, e.target.checked); render(); return; }
+  if (e.target.id === "prof") { profName = e.target.value; saveInv(); render(); return; }
   if (e.target.id === "btier") { build.tier = e.target.value === "any" ? "any" : +e.target.value; render(); return; }
   if (e.target.id === "ench1" || e.target.id === "ench2") {
     const a = document.getElementById("ench1").value, b = a ? document.getElementById("ench2").value : "";
