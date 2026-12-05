@@ -290,6 +290,23 @@ th.hv, td.hv { width: 96px; padding-right: 0; } .tothead .have { width: 100%; he
 .short { font-size: 12px; color: #b3261e; } .tot.done .short { color: var(--ancient); }
 .invbar { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; font-size: 14px; margin: 12px 0; }
 .invbar label { display: flex; gap: 8px; align-items: center; color: var(--muted); } #invBox { flex-basis: 100%; } #invBox textarea { width: 100%; box-sizing: border-box; font: 12px var(--mono); }
+.btn { justify-self: start; font: 400 12px var(--display); padding: 9px 14px; border-radius: 4px; border: 1px solid var(--ancient); background: var(--ancient-soft); color: var(--ancient); cursor: pointer; }
+.rackhead { font: 400 11px var(--display); color: var(--muted); letter-spacing: .1em; padding: 4px 8px 8px; cursor: pointer; }
+.rack .plus { font: 500 20px var(--mono); color: var(--ancient); } .rack button:has(.plus) { grid-template-columns: 42px minmax(0, 1fr) auto; }
+.next { border: 1px solid var(--ancient); border-left-width: 6px; border-radius: 6px; padding: 16px 20px; display: grid; gap: 6px; background: linear-gradient(90deg, var(--ancient-soft), var(--panel) 70%); }
+.next .nexth { font: 400 11px var(--display); color: var(--ancient); letter-spacing: .1em; }
+.next h3 { margin: 0; font: 400 clamp(17px, 2.6vw, 22px)/1.25 var(--display); } .next p { margin: 0; }
+.goals { display: grid; gap: 12px; }
+.goal { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; display: grid; gap: 12px; min-width: 0; }
+.goal.first { border-color: var(--ancient); }
+.goalhead { display: flex; align-items: center; gap: 12px; } .gnum { font: 500 12px var(--mono); color: var(--muted); }
+.gtitle { flex: 1; min-width: 0; } .gtitle b { font-size: 16px; } .gtitle small { display: block; color: var(--muted); font-size: 12px; }
+.gact { display: flex; gap: 4px; } .gact button { width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); cursor: pointer; font-size: 15px; }
+.gact button:disabled { opacity: .3; cursor: default; }
+.bar { height: 6px; border-radius: 99px; background: var(--bg); overflow: hidden; } .bar i { display: block; height: 100%; background: var(--ancient); border-radius: 99px; }
+.gnext { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 14px; } .gshort { color: var(--muted); font-size: 13px; }
+.gst { font: 400 11px var(--display); padding: 4px 9px; border-radius: 99px; white-space: nowrap; width: fit-content; }
+.gok { background: var(--ancient-soft); color: var(--ancient); } .gno { background: var(--mythic-soft); color: var(--mythic); }
 .ckhead { display: flex; gap: 12px; align-items: center; font-size: 14px; } .ckcount { font-weight: 700; color: var(--ancient); }
 .tot { cursor: pointer; } .tot.done { border-color: var(--ancient); background: var(--ancient-soft); }
 .tothead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; } .tothead .mico { margin-right: 0; }
@@ -342,6 +359,7 @@ th.hv, td.hv { width: 96px; padding-right: 0; } .tothead .have { width: 100%; he
     <div class="views" role="group" aria-label="View">
       <button type="button" data-view="build">Build Planner</button>
       <button type="button" data-view="forge">Ancient Forge</button>
+      <button type="button" data-view="goals">Goals</button>
     </div>
   </header>
   <div id="app"></div>
@@ -358,6 +376,7 @@ const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } cat
                 set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmt = n => n >= 1e6 ? (n / 1e6).toLocaleString("en", { maximumFractionDigits: 2 }) + "M" : n.toLocaleString("en");
+const num = s => parseInt(String(s).replace(/\D/g, "")) || 0;
 
 // ================= Ancient Forge =================
 // Costs per upgrade level (Equipment/Ancient "Upgrade" table): +1 .. +4
@@ -396,6 +415,34 @@ function plan(t0, l0, T, L, withLegUptier) {
     upgrade(t, 0, t < T ? 4 : L);
   }
   return { steps, totals: [...totals.values()] };
+}
+
+// ================= Goals logic (pure) =================
+const recRarity = (r, where) => r.name === "Gold" ? "" : /^Reward from completing|Trade|Clear /i.test(where) || r.amount === "1" && !/Mythic/.test(where) ? "ancient" : "mythic";
+const recipeNeeds = f => f.recipe.map(r => { const where = r.source || whereIs(r.name, f.tier); return { name: r.name, rarity: recRarity(r, where), amount: num(r.amount), where }; });
+function mergeNeeds(lists) {
+  const m = new Map();
+  for (const n of lists.flat()) { const c = m.get(n.name) || { ...n, amount: 0 }; c.amount += n.amount; m.set(n.name, c); }
+  return [...m.values()];
+}
+// g = {crafted, t0, l0, T, L}: all the materials a goal still needs, and just its next step.
+const goalNeeds = (g, f, leg) => mergeNeeds([g.crafted ? [] : recipeNeeds(f), plan(g.t0, g.l0, g.T, g.L, leg).totals]);
+function nextStep(g, f, leg) {
+  if (!g.crafted) return { text: `Craft ${f.name}`, needs: recipeNeeds(f) };
+  if (g.t0 === g.T && g.l0 >= g.L) return null;
+  const p = g.l0 < 4 ? plan(g.t0, g.l0, g.t0, g.l0 + 1, leg) : plan(g.t0, 4, g.t0 + 1, 0, leg);
+  return { text: p.steps[0].text, needs: p.totals };
+}
+// Walk the goals in list order and "spend" the inventory (avail: lowercase name -> count): a goal's next step is ready
+// when what earlier goals left is enough, so two goals never count the same materials twice.
+function triage(steps, avail) {
+  const left = { ...avail }, k = n => n.name.toLowerCase();
+  return steps.map(s => {
+    if (!s) return { done: true, ready: false, missing: [] };
+    const missing = s.needs.filter(n => n.amount > (left[k(n)] || 0)).map(n => ({ name: n.name, amount: n.amount - (left[k(n)] || 0) }));
+    if (!missing.length) s.needs.forEach(n => { left[k(n)] = (left[k(n)] || 0) - n.amount; });
+    return { done: false, ready: !missing.length, missing };
+  });
 }
 
 // ================= Build planner logic (pure) =================
@@ -880,7 +927,6 @@ const matIcon = name => { const f = D.matIcons[String(name).toLowerCase()] || (/
 let prof = store.get("forge.profiles") || { Main: {} }, profName = store.get("forge.profile"), checkStore = "browser", checkRef = null, saveTimer = null;
 if (!prof[profName]) profName = Object.keys(prof)[0];
 const inv = () => prof[profName];
-const num = s => parseInt(String(s).replace(/\D/g, "")) || 0;
 const have = name => inv()[String(name).toLowerCase()] || 0;
 function saveInv() {
   store.set("forge.profiles", prof); store.set("forge.profile", profName);
@@ -918,6 +964,7 @@ function refreshInv() {
   });
   app.querySelectorAll(".ckhead").forEach(h => { h.innerHTML = headInner(JSON.parse(h.dataset.items)); });
   const farm = document.getElementById("farm"); if (farm) farm.innerHTML = farmList(farmTotals);
+  const go = document.getElementById("goalsOut"); if (go) go.innerHTML = goalsOut();
 }
 
 const invBar = () => `<div class="invbar"><label>Inventory <select id="prof">${Object.keys(prof).map(n => `<option${n === profName ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
@@ -938,10 +985,15 @@ function farmList(totals) {
     : `<p class="where">You have everything for this plan.</p>`;
 }
 
+const totalCards = totals => `<div class="totals">${totals.map(t => { const left = Math.max(0, t.amount - have(t.name));
+  return `<div class="tot ${left ? "" : "done"}"><span class="tothead">${matIcon(t.name)}<span class="mat ${t.rarity ? "r-" + t.rarity : ""}">${esc(t.name)}</span>
+    ${haveInput(t.name, t.amount)}</span>
+  <span class="n">${fmt(t.amount)}</span><span class="short">${left ? `need ${fmt(left)} more` : ""}</span>${t.where ? `<span class="w">${esc(t.where)}</span>` : ""}</div>`; }).join("")}</div>`;
+
 function recipeRows(recipe, tier) {
   return recipe.map(r => {
     const where = r.source || whereIs(r.name, tier), need = num(r.amount), left = Math.max(0, need - have(r.name));
-    const rar = r.name === "Gold" ? "" : /^Reward from completing|Trade|Clear /i.test(where) || r.amount === "1" && !/Mythic/.test(where) ? "r-ancient" : "r-mythic";
+    const rar = recRarity(r, where) && "r-" + recRarity(r, where);
     return `<tr class="${need && !left ? "done" : ""}"><td class="hv">${haveInput(r.name, need)}</td>
       <td class="mat ${rar}">${matIcon(r.name)}${esc(r.name)}</td><td class="num">${esc(r.amount)}<div class="short">${left ? `need ${fmt(left)} more` : ""}</div></td><td class="where">${esc(where)}</td></tr>`;
   }).join("");
@@ -980,13 +1032,11 @@ function levelSheet(f) {
       <label>Goal <span><select id="T">${opts(s.t0, MAX, s.T)}</select> <select id="L">${opts(0, 4, s.L, "+")}</select></span></label>
       <label class="check"><input type="checkbox" id="leg"${s.leg ? " checked" : ""}> Count 1,000 legendary mats per uptier (T10+)</label>
     </div>
+    <button type="button" class="btn" data-addgoal="${f.id}">+ Add to goals</button>
     ${p.steps.length ? `
     <h3>Total materials</h3>
     ${checkHead(p.totals.map(t => [t.name, t.amount]))}
-    <div class="totals">${p.totals.map(t => { const left = Math.max(0, t.amount - have(t.name));
-      return `<div class="tot ${left ? "" : "done"}"><span class="tothead">${matIcon(t.name)}<span class="mat ${t.rarity ? "r-" + t.rarity : ""}">${esc(t.name)}</span>
-        ${haveInput(t.name, t.amount)}</span>
-      <span class="n">${fmt(t.amount)}</span><span class="short">${left ? `need ${fmt(left)} more` : ""}</span>${t.where ? `<span class="w">${esc(t.where)}</span>` : ""}</div>`; }).join("")}</div>
+    ${totalCards(p.totals)}
     <div id="farm">${farmList(p.totals)}</div>
     ${saveNote()}
     <h3>Step by step</h3>
@@ -1056,13 +1106,83 @@ function forgeView() {
   </div>`;
 }
 
+// ================= Goals view =================
+let goals = (store.get("forge.goals") || []).filter(g => fams.some(f => f.id === g.fam)), goalLeg = store.get("forge.goalLeg") !== false;
+const saveGoals = () => { store.set("forge.goals", goals); store.set("forge.goalLeg", goalLeg); };
+const famOf = g => fams.find(f => f.id === g.fam);
+const RORDER = { "": 0, legend: 1, mythic: 2, ancient: 3 };
+function addGoal(fid, s) {
+  const f = fams.find(x => x.id === fid);
+  goals.push({ id: Math.max(0, ...goals.map(g => g.id)) + 1, fam: fid, crafted: !!s, t0: s ? s.t0 : f.tier, l0: s ? s.l0 : 0, T: s ? s.T : MAX, L: s ? s.L : 4 });
+  saveGoals();
+}
+const selOpts = (from, to, v, pre = "T") => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+  .map(x => `<option value="${x}"${x === v ? " selected" : ""}>${pre}${x}</option>`).join("");
+
+function goalsOut() {
+  if (!goals.length) return `<div class="sheet empty-goals"><h3>No goals yet</h3>
+    <p>Pick an Ancient from the list to add it. You can add as many as you like and set where each one is now and where you want it.
+    This page then adds everything up, shows what you are short of, and tells you which step to do next.</p></div>`;
+  const rows = goals.map(g => { const f = famOf(g); return { g, f, step: nextStep(g, f, goalLeg), needs: goalNeeds(g, f, goalLeg) }; });
+  const tri = triage(rows.map(r => r.step), inv());
+  let best = tri.findIndex(t => t.ready);
+  if (best < 0) best = tri.reduce((b, t, i) => !t.done && (b < 0 || t.missing.length < tri[b].missing.length) ? i : b, -1);
+  const shortTxt = m => m.map(x => `${fmt(x.amount)} ${esc(x.name)}`).join(", ");
+  const banner = best < 0 ? `<section class="next"><div class="nexth">ALL DONE</div><h3>Every goal on your list is reached.</h3></section>`
+    : `<section class="next"><div class="nexth">${tri[best].ready ? "NEXT UP: YOU CAN DO THIS NOW" : "CLOSEST TO READY"}</div>
+      <h3>${esc(rows[best].f.name)}</h3><p>${esc(rows[best].step.text)}</p>
+      ${tri[best].ready ? `<span class="gst gok">You have everything for this step</span>` : `<p class="gshort">Still short: ${shortTxt(tri[best].missing)}</p>`}</section>`;
+  const cards = rows.map(({ g, f, step, needs }, i) => {
+    const pct = Math.round(100 * (needs.length ? needs.reduce((a, n) => a + Math.min(1, have(n.name) / n.amount), 0) / needs.length : 1));
+    const t = tri[i];
+    return `<article class="goal${i === best ? " first" : ""}">
+      <div class="goalhead"><span class="gnum">#${i + 1}</span><span class="rackico">${famIcon(f, f.versions[0])}</span>
+        <div class="gtitle"><b>${esc(f.name)}</b><small>${esc(f.type)} · starts at T${f.tier}</small></div>
+        <div class="gact"><button type="button" data-gmove="${g.id}:-1" aria-label="Move up"${i === 0 ? " disabled" : ""}>↑</button>
+          <button type="button" data-gmove="${g.id}:1" aria-label="Move down"${i === goals.length - 1 ? " disabled" : ""}>↓</button>
+          <button type="button" data-gdel="${g.id}" aria-label="Remove ${esc(f.name)}">✕</button></div></div>
+      <div class="controls">
+        <label class="check"><input type="checkbox" data-g="${g.id}" data-gk="crafted"${g.crafted ? " checked" : ""}> Already crafted</label>
+        ${g.crafted ? `<label>Now at <span><select data-g="${g.id}" data-gk="t0">${selOpts(f.tier, MAX, g.t0)}</select> <select data-g="${g.id}" data-gk="l0">${selOpts(0, 4, g.l0, "+")}</select></span></label>` : ""}
+        <label>Goal <span><select data-g="${g.id}" data-gk="T">${selOpts(g.t0, MAX, g.T)}</select> <select data-g="${g.id}" data-gk="L">${selOpts(0, 4, g.L, "+")}</select></span></label>
+      </div>
+      <div class="bar" title="${pct}% of the materials for this goal are in hand"><i style="width:${pct}%"></i></div>
+      <div class="gnext">${t.done ? `<span class="gst gok">Goal reached</span>`
+        : `<span class="gst ${t.ready ? "gok" : "gno"}">${t.ready ? "Ready" : "Missing"}</span><span>${esc(step.text)}</span>
+           ${t.ready ? "" : `<span class="gshort">Short: ${shortTxt(t.missing)}</span>`}`}</div>
+    </article>`;
+  }).join("");
+  return banner + `<div class="goals">${cards}</div>`;
+}
+
+function goalsView() {
+  const all = mergeNeeds(goals.map(g => goalNeeds(g, famOf(g), goalLeg))).sort((a, b) => RORDER[a.rarity] - RORDER[b.rarity]);
+  farmTotals = all;
+  return `<div class="layout">
+    <nav class="rack" aria-label="Add an item"><details${matchMedia("(min-width: 761px)").matches ? " open" : ""}><summary class="rackhead">ADD AN ITEM</summary>${fams.map(x => `
+      <button type="button" data-addfam="${x.id}">
+        <span class="rackico">${famIcon(x, x.versions[0])}</span>
+        <span><span class="tierchip">T${x.tier}</span> ${esc(x.name.replace(/ Helmet/g, ""))}<small>${esc(x.type)}</small></span><span class="plus">+</span>
+      </button>`).join("")}</details></nav>
+    <main class="forge">
+      <section class="hero"><h2>Goals</h2>
+        <p class="where">Add the Ancients you are working towards. Your list order is your priority: earlier goals get your materials first.</p>
+        <label class="check"><input type="checkbox" id="gleg"${goalLeg ? " checked" : ""}> Count 1,000 legendary mats per uptier (T10+)</label></section>
+      ${invBar()}
+      <div id="goalsOut">${goalsOut()}</div>
+      ${goals.length ? `<div class="sheet"><h3>Everything you need, combined</h3>
+        ${checkHead(all.map(t => [t.name, t.amount]))}${totalCards(all)}
+        <div id="farm">${farmList(all)}</div>${saveNote()}</div>` : ""}
+    </main></div>`;
+}
+
 // ================= Render + events =================
 const app = document.getElementById("app");
 let keepScroll = false;
 function render() {
   const listEl = app.querySelector(".grid, .presets"), scroll = listEl ? listEl.scrollTop : 0;
   const focusQ = document.activeElement?.id === "q";
-  app.innerHTML = view === "build" ? buildView() : forgeView();
+  app.innerHTML = view === "build" ? buildView() : view === "goals" ? goalsView() : forgeView();
   document.querySelectorAll("[data-view]").forEach(b => b.setAttribute("aria-pressed", b.dataset.view === view));
   if (focusQ) { const q = document.getElementById("q"); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   const newList = app.querySelector(".grid, .presets"); if (newList && keepScroll) newList.scrollTop = scroll;
@@ -1121,6 +1241,15 @@ app.addEventListener("click", e => {
   const rack = t.closest("button[data-id]");
   if (rack) { current = fams.find(f => f.id === rack.dataset.id); render();
     if (matchMedia("(max-width: 760px)").matches) app.querySelector(".forge").scrollIntoView({ behavior: "smooth" }); return; }
+  const af = t.closest("[data-addfam]");
+  if (af) { addGoal(af.dataset.addfam); render(); if (matchMedia("(max-width: 760px)").matches) document.getElementById("goalsOut")?.scrollIntoView({ behavior: "smooth" }); return; }
+  const ag = t.closest("[data-addgoal]");
+  if (ag) { addGoal(ag.dataset.addgoal, sel[ag.dataset.addgoal]); view = "goals"; render(); scrollTo({ top: 0 }); return; }
+  const gd = t.closest("[data-gdel]");
+  if (gd) { goals = goals.filter(g => g.id !== +gd.dataset.gdel); saveGoals(); render(); return; }
+  const gm = t.closest("[data-gmove]");
+  if (gm) { const [id, d] = gm.dataset.gmove.split(":").map(Number), i = goals.findIndex(g => g.id === id), j = i + d;
+    if (j >= 0 && j < goals.length) { [goals[i], goals[j]] = [goals[j], goals[i]]; saveGoals(); render(); } return; }
   const clr = t.closest("[data-uncheck]");
   if (clr) { clr.dataset.uncheck.split("~~").forEach(k => delete inv()[k.toLowerCase()]); saveInv(); render(); return; }
   const pf = t.closest("[data-prof]");
@@ -1174,6 +1303,15 @@ app.addEventListener("input", e => {
   refreshInv();
 });
 app.addEventListener("change", e => {
+  if (e.target.id === "gleg") { goalLeg = e.target.checked; saveGoals(); render(); return; }
+  const gk = e.target.dataset.gk;
+  if (gk) {
+    const g = goals.find(x => x.id === +e.target.dataset.g), f = famOf(g);
+    if (gk === "crafted") { g.crafted = e.target.checked; if (!g.crafted) { g.t0 = f.tier; g.l0 = 0; } } else g[gk] = +e.target.value;
+    if (g.T < g.t0) g.T = g.t0;
+    if (g.T === g.t0 && g.L < g.l0) g.L = g.l0;
+    saveGoals(); render(); return;
+  }
   if (e.target.id === "prof") { profName = e.target.value; saveInv(); render(); return; }
   if (e.target.id === "btier") { build.tier = e.target.value === "any" ? "any" : +e.target.value; render(); return; }
   if (e.target.id === "ench1" || e.target.id === "ench2") {

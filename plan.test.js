@@ -4,8 +4,8 @@ const html = fs.readFileSync(__dirname + "/index.html", "utf8").split("\r\n").jo
 const D = JSON.parse(html.match(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
 const src = html.match(/const fmt =[\s\S]*?(?=\/\/ =+ State)/)[0];
 const MAX = 21;
-const { plan, setBonuses, fitsTier, encodeBuild, decodeBuild, equipSet, runeEnchantTotals, enchantValues, splitBonus, buildTotals } =
-  new Function("D", "MAX", src + "\nreturn { plan, setBonuses, fitsTier, encodeBuild, decodeBuild, equipSet, runeEnchantTotals, enchantValues, splitBonus, buildTotals };")(D, MAX);
+const { plan, goalNeeds, nextStep, triage, setBonuses, fitsTier, encodeBuild, decodeBuild, equipSet, runeEnchantTotals, enchantValues, splitBonus, buildTotals } =
+  new Function("D", "MAX", src + "\nreturn { plan, goalNeeds, nextStep, triage, setBonuses, fitsTier, encodeBuild, decodeBuild, equipSet, runeEnchantTotals, enchantValues, splitBonus, buildTotals };")(D, MAX);
 const tot = p => Object.fromEntries(p.totals.map(t => [t.name, t.amount]));
 
 // --- Ancient planner ---
@@ -94,4 +94,22 @@ assert.ok(tot2.effects.some(e => e.source.startsWith("Aeneas (4/4)")) && tot2.ef
 const anc = buildTotals({ tier: 18, slots: { Mainhand: "a-sword-of-escarium-mainhand" } });
 assert.strictEqual(anc.stats["Damage Bonus"].total, 5);
 assert.strictEqual(buildTotals({ tier: 11, slots: { Mainhand: "a-sword-of-escarium-mainhand" } }).stats["Damage Bonus"], undefined);
+// --- Goals ---
+const fam = id => D.families.find(f => f.id === id), sw = fam("starweave"), h = fam("harvester");
+const needs = n => Object.fromEntries(n.map(x => [x.name, x.amount]));
+// next step of a crafted item is one upgrade, or the uptier once it is +4
+assert.match(nextStep({ crafted: true, t0: 18, l0: 0, T: 21, L: 4 }, sw, true).text, /^T18 \+0 → \+1/);
+assert.deepStrictEqual(needs(nextStep({ crafted: true, t0: 18, l0: 0, T: 21, L: 4 }, sw, true).needs), { Gold: 1e5, "Epic Material": 10, Yogurth: 250 });
+assert.match(nextStep({ crafted: true, t0: 18, l0: 4, T: 21, L: 4 }, sw, true).text, /^Uptier T18 \+4 → T19 \+0/);
+assert.strictEqual(nextStep({ crafted: true, t0: 21, l0: 4, T: 21, L: 4 }, sw, true), null);
+// an uncrafted item's next step is the craft recipe, and its totals include the recipe
+assert.strictEqual(nextStep({ crafted: false, t0: sw.tier, l0: 0, T: sw.tier, L: 0 }, sw, true).text, "Craft " + sw.name);
+assert.ok(goalNeeds({ crafted: false, t0: sw.tier, l0: 0, T: sw.tier, L: 2 }, sw, true).length > goalNeeds({ crafted: true, t0: sw.tier, l0: 0, T: sw.tier, L: 2 }, sw, true).length);
+// two goals that use the same material add up
+const a = { crafted: true, t0: 18, l0: 0, T: 18, L: 2 }, g2 = needs(goalNeeds(a, sw, true));
+assert.strictEqual(g2.Gold, 3e5);
+// triage spends the inventory in list order: 100k gold covers the first upgrade only, the second goal is short
+const step = { text: "x", needs: [{ name: "Gold", amount: 1e5 }] };
+let r = triage([step, step, null], { gold: 1e5 });
+assert.deepStrictEqual([r[0].ready, r[1].ready, r[1].missing[0].amount, r[2].done], [true, false, 1e5, true]);
 console.log("all ok");
