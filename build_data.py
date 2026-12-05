@@ -66,6 +66,7 @@ def parse_tiers(text):
     """Gear-material table -> {tier: {legendary, mythic:[...], ancient:[...]}}."""
     tiers, cur = {}, None
     for row in text.split("\n|-")[1:]:
+        row = row.split("\n|}")[0]  # the last row otherwise swallows the text after the table
         head = re.search(r"'''<u>T(\d+)</u>'''", row)
         if head:
             cur = int(head.group(1))

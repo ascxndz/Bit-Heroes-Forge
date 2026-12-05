@@ -307,6 +307,13 @@ th.hv, td.hv { width: 96px; padding-right: 0; } .tothead .have { width: 100%; he
 .gnext { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 14px; } .gshort { color: var(--muted); font-size: 13px; }
 .gst { font: 400 11px var(--display); padding: 4px 9px; border-radius: 99px; white-space: nowrap; width: fit-content; }
 .gok { background: var(--ancient-soft); color: var(--ancient); } .gno { background: var(--mythic-soft); color: var(--mythic); }
+.fpref { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.fpref button { font: inherit; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); cursor: pointer; }
+.fpref button[aria-pressed="true"] { background: var(--ancient-soft); border-color: var(--ancient); color: var(--ancient); font-weight: 700; }
+.farm { display: grid; gap: 14px; } .farm h4 { margin: 0 0 6px; font: 400 11px var(--display); letter-spacing: .1em; color: var(--muted); text-transform: uppercase; }
+.fact { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr); gap: 6px 14px; align-items: center; padding: 10px 12px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
+.fact > b { font-size: 14px; } @media (max-width: 560px) { .fact { grid-template-columns: minmax(0, 1fr); } }
+.fitem { display: inline-flex; align-items: center; gap: 6px; margin: 2px 16px 2px 0; } .fitem .mico { margin-right: 0; } .fitem b { font: 500 14px var(--mono); color: var(--ancient); }
 .ckhead { display: flex; gap: 12px; align-items: center; font-size: 14px; } .ckcount { font-weight: 700; color: var(--ancient); }
 .tot { cursor: pointer; } .tot.done { border-color: var(--ancient); background: var(--ancient-soft); }
 .tothead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; } .tothead .mico { margin-right: 0; }
@@ -443,6 +450,37 @@ function triage(steps, avail) {
     if (!missing.length) s.needs.forEach(n => { left[k(n)] = (left[k(n)] || 0) - n.amount; });
     return { done: false, ready: !missing.length, missing };
   });
+}
+
+// ================= Farm plan (pure) =================
+// Turns a "where to get it" line into the activity you actually go and do. A legendary mat lists several sources
+// (world boss, raid floor, melting gear): `pref` picks "raid" or "boss"; melting is never the default.
+function activityOf(where, pref) {
+  const opts = (where || "").split(" · ").filter(Boolean);
+  const s = opts.find(o => pref === "boss" ? /World Boss/.test(o) : /floor pickup/.test(o)) || opts.find(o => !/^Melt/.test(o)) || opts[0] || "";
+  let m;
+  if (!s) return { cat: "Anywhere", label: "Any activity" };
+  if (/^Daily bounties/i.test(s)) return { cat: "Other", label: "Daily bounties & PvP" };
+  if (m = s.match(/^Reward from completing (.+)$/)) return { cat: "Dungeon", label: m[1] };
+  if (/World Boss/.test(s)) return { cat: "World Boss", label: s.replace(/ drop| equipment|Mythic ?/g, "").replace(/\s+/g, " ").trim() };
+  if (m = s.match(/\bR(\d+)\b/)) return { cat: "Raid", label: `Raid R${m[1]}` };
+  if (/Trials & Gauntlet/.test(s)) return { cat: "Trials & Gauntlet", label: `T${(s.match(/^T(\d+)/) || [0, ""])[1]} Trials & Gauntlet` };
+  if (/^Trade/.test(s)) return { cat: "Trade", label: "Trade" };
+  return { cat: "Other", label: s };
+}
+// What is still missing, grouped by the activity that drops it (avail: lowercase name -> count).
+function farmPlan(needs, avail, pref) {
+  const groups = new Map();
+  for (const n of needs) {
+    const left = n.amount - (avail[n.name.toLowerCase()] || 0);
+    if (left <= 0) continue;
+    const a = activityOf(n.where, pref), key = a.cat + "|" + a.label;
+    if (!groups.has(key)) groups.set(key, { ...a, items: [] });
+    groups.get(key).items.push({ name: n.name, amount: left });
+  }
+  const order = ["Raid", "World Boss", "Trials & Gauntlet", "Dungeon", "Trade", "Other", "Anywhere"];
+  const nn = a => +(a.label.match(/\d+/) || [0])[0];
+  return [...groups.values()].sort((a, b) => order.indexOf(a.cat) - order.indexOf(b.cat) || nn(a) - nn(b));
 }
 
 // ================= Build planner logic (pure) =================
@@ -973,16 +1011,19 @@ const invBar = () => `<div class="invbar"><label>Inventory <select id="prof">${O
   <button type="button" class="link" data-prof="export">Export</button> <button type="button" class="link" data-prof="import">Import</button>
   <div id="invBox" hidden></div></div>`;
 
-// What's still missing, grouped by where to get it.
+// The farm plan: what is still missing, grouped by the activity to go and do.
+let farmPref = store.get("forge.farmPref") || "raid";
+const CAT = { Raid: "Raids", "World Boss": "World bosses", "Trials & Gauntlet": "Trials & Gauntlet", Dungeon: "Ancient dungeons", Trade: "Trades", Other: "Other", Anywhere: "Anywhere" };
 function farmList(totals) {
-  const g = new Map();
-  for (const t of totals) {
-    const left = t.amount - have(t.name);
-    if (left > 0) { const k = t.where || "Anywhere"; if (!g.has(k)) g.set(k, []); g.get(k).push(`${fmt(left)} ${t.name}`); }
-  }
-  return g.size ? `<h3>Still to get</h3><div class="scroll"><table><thead><tr><th>Where</th><th>Missing</th></tr></thead><tbody>
-    ${[...g].map(([w, l]) => `<tr><td class="where">${esc(w)}</td><td>${esc(l.join(", "))}</td></tr>`).join("")}</tbody></table></div>`
-    : `<p class="where">You have everything for this plan.</p>`;
+  const plan = farmPlan(totals, inv(), farmPref);
+  if (!plan.length) return `<p class="where">You have everything for this plan.</p>`;
+  const cats = [...new Set(plan.map(a => a.cat))];
+  return `<h3>Farm plan</h3>
+    <div class="fpref">Legendary mats from:
+      <button type="button" data-fpref="raid" aria-pressed="${farmPref === "raid"}">Raids</button>
+      <button type="button" data-fpref="boss" aria-pressed="${farmPref === "boss"}">World boss</button></div>
+    <div class="farm">${cats.map(c => `<section><h4>${CAT[c]}</h4>${plan.filter(a => a.cat === c).map(a => `
+      <div class="fact"><b>${esc(a.label)}</b><span>${a.items.map(i => `<span class="fitem">${matIcon(i.name)}${esc(i.name)} <b>${fmt(i.amount)}</b></span>`).join("")}</span></div>`).join("")}</section>`).join("")}</div>`;
 }
 
 const totalCards = totals => `<div class="totals">${totals.map(t => { const left = Math.max(0, t.amount - have(t.name));
@@ -1241,6 +1282,8 @@ app.addEventListener("click", e => {
   const rack = t.closest("button[data-id]");
   if (rack) { current = fams.find(f => f.id === rack.dataset.id); render();
     if (matchMedia("(max-width: 760px)").matches) app.querySelector(".forge").scrollIntoView({ behavior: "smooth" }); return; }
+  const fp = t.closest("[data-fpref]");
+  if (fp) { farmPref = fp.dataset.fpref; store.set("forge.farmPref", farmPref); render(); return; }
   const af = t.closest("[data-addfam]");
   if (af) { addGoal(af.dataset.addfam); render(); if (matchMedia("(max-width: 760px)").matches) document.getElementById("goalsOut")?.scrollIntoView({ behavior: "smooth" }); return; }
   const ag = t.closest("[data-addgoal]");

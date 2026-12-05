@@ -4,8 +4,8 @@ const html = fs.readFileSync(__dirname + "/index.html", "utf8").split("\r\n").jo
 const D = JSON.parse(html.match(/<script id="data" type="application\/json">([\s\S]*?)<\/script>/)[1]);
 const src = html.match(/const fmt =[\s\S]*?(?=\/\/ =+ State)/)[0];
 const MAX = 21;
-const { plan, goalNeeds, nextStep, triage, setBonuses, fitsTier, encodeBuild, decodeBuild, equipSet, runeEnchantTotals, enchantValues, splitBonus, buildTotals } =
-  new Function("D", "MAX", src + "\nreturn { plan, goalNeeds, nextStep, triage, setBonuses, fitsTier, encodeBuild, decodeBuild, equipSet, runeEnchantTotals, enchantValues, splitBonus, buildTotals };")(D, MAX);
+const { plan, activityOf, farmPlan, goalNeeds, nextStep, triage, setBonuses, fitsTier, encodeBuild, decodeBuild, equipSet, runeEnchantTotals, enchantValues, splitBonus, buildTotals } =
+  new Function("D", "MAX", src + "\nreturn { plan, activityOf, farmPlan, goalNeeds, nextStep, triage, setBonuses, fitsTier, encodeBuild, decodeBuild, equipSet, runeEnchantTotals, enchantValues, splitBonus, buildTotals };")(D, MAX);
 const tot = p => Object.fromEntries(p.totals.map(t => [t.name, t.amount]));
 
 // --- Ancient planner ---
@@ -112,4 +112,20 @@ assert.strictEqual(g2.Gold, 3e5);
 const step = { text: "x", needs: [{ name: "Gold", amount: 1e5 }] };
 let r = triage([step, step, null], { gold: 1e5 });
 assert.deepStrictEqual([r[0].ready, r[1].ready, r[1].missing[0].amount, r[2].done], [true, false, 1e5, true]);
+// --- Farm plan ---
+const legWhere = "T12 World Boss drop · R9 floor pickup & epic chest · Melt Legendary, Set & Mythic T12 equipment";
+assert.deepStrictEqual(activityOf(legWhere, "raid"), { cat: "Raid", label: "Raid R9" });
+assert.deepStrictEqual(activityOf(legWhere, "boss"), { cat: "World Boss", label: "T12 World Boss" });
+assert.deepStrictEqual(activityOf("T12 Mythic R9 equipment", "boss"), { cat: "Raid", label: "Raid R9" });
+assert.deepStrictEqual(activityOf("T8 Mythic Netherworld World Boss equipment"), { cat: "World Boss", label: "T8 Netherworld World Boss" });
+assert.deepStrictEqual(activityOf("T19Mythic Trials & Gauntlet equipment"), { cat: "Trials & Gauntlet", label: "T19 Trials & Gauntlet" });
+assert.deepStrictEqual(activityOf("Reward from completing Heroes Ruin (Z10D4)"), { cat: "Dungeon", label: "Heroes Ruin (Z10D4)" });
+assert.strictEqual(activityOf("").cat, "Anywhere");
+// the raid floor's legendary and mythic mat land in one group; covered materials drop out; groups sort raids first, low to high
+const fp = farmPlan([
+  { name: "Power Stone", amount: 1000, where: legWhere }, { name: "Nacho", amount: 1, where: "T12 Mythic R9 equipment" },
+  { name: "Gold", amount: 5e5, where: "" }, { name: "Covered", amount: 5, where: "T11 Mythic R8 equipment" }, { name: "Ruin", amount: 1, where: "Reward from completing Heroes Ruin (Z10D4)" },
+], { covered: 5, "power stone": 400 }, "raid");
+assert.deepStrictEqual(fp.map(g => g.label), ["Raid R9", "Heroes Ruin (Z10D4)", "Any activity"]);
+assert.deepStrictEqual(fp[0].items, [{ name: "Power Stone", amount: 600 }, { name: "Nacho", amount: 1 }]);
 console.log("all ok");
